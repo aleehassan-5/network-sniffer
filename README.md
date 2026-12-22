@@ -11,6 +11,9 @@ Muhammad Alee
 - Top source IP statistics
 - PCAP saving, written to disk as packets arrive
 - Option to hide payloads
+- Every capture saved in `Desktop/CaptureData/<date_time>/`
+- Searchable HTML report with per-packet details and hex view
+- Optional password encryption of saved captures
 - Colored terminal output
 
 ## ⚙️ Installation
@@ -31,6 +34,8 @@ python network_sniffer.py -i Wi-Fi -c 50
 python network_sniffer.py -f "udp port 53"
 python network_sniffer.py --save --timeout 30
 python network_sniffer.py --no-payload
+python network_sniffer.py --encrypt -c 100
+python network_sniffer.py --decrypt path/to/capture.enc
 ```
 
 ## 📸 Screenshots

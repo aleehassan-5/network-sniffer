@@ -29,10 +29,14 @@ Requirements:
 import argparse
 import ctypes
 import datetime
+import getpass
 import os
 import platform
 import sys
 from collections import defaultdict
+from pathlib import Path
+
+import report
 
 # ── Dependency check ─────────────────────────────────────────────────────────
 try:
@@ -106,6 +110,7 @@ class SnifferStats:
         self.start_time    = datetime.datetime.now()
         self.pcap_writer   = None               # set when --save is used
         self.show_payload  = True
+        self.rows          = []                 # packets shown in the HTML report
 
 stats = SnifferStats()
 
@@ -202,6 +207,8 @@ def packet_callback(pkt):
     stats.total += 1
     if stats.pcap_writer:
         stats.pcap_writer.write(pkt)        # write straight to disk
+    if len(stats.rows) < report.MAX_ROWS:
+        stats.rows.append(report.packet_row(pkt, stats.total, stats.show_payload))
 
     ts  = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
     sep = c(BLUE, "─" * 70)
@@ -376,7 +383,7 @@ def print_summary(save_path=None):
             print(f"    {c(GREEN, ip_addr)} -> {cnt} pkts")
 
     if save_path:
-        print(f"\n  Saved to PCAP   : {c(CYAN, save_path)}")
+        print(f"\n  Saved to        : {c(CYAN, save_path)}")
     print(line + "\n")
 
 
@@ -403,11 +410,19 @@ def parse_args():
     )
     parser.add_argument(
         "--save", action="store_true",
-        help="Save captured packets to a timestamped .pcap file",
+        help="Kept for old commands: captures are now always saved",
     )
     parser.add_argument(
         "--no-payload", action="store_true",
         help="Hide payload contents in the terminal output",
+    )
+    parser.add_argument(
+        "--encrypt", action="store_true",
+        help="Protect the saved capture with a password",
+    )
+    parser.add_argument(
+        "--decrypt", metavar="FILE",
+        help="Decrypt a capture.enc file and open its report",
     )
     parser.add_argument(
         "--timeout", type=int, default=None,
@@ -453,6 +468,15 @@ def main():
         list_interfaces()
         sys.exit(0)
 
+    if args.decrypt:
+        try:
+            page = report.decrypt_session(Path(args.decrypt), getpass.getpass("  Password: "))
+        except (OSError, ValueError, ImportError) as e:
+            sys.exit(f"  [x]  {e}")
+        print(f"  [+]  Decrypted into: {page.parent}")
+        report.open_file(page)
+        return
+
     # ── Privilege check (cross-platform) ─────────────────────────────────────
     if not is_admin():
         print(c(RED, "  [x]  This script requires elevated privileges."))
@@ -484,16 +508,24 @@ def main():
     print(c(GREEN, f"  [+]  Count      : {args.count if args.count else 'unlimited'}"))
     if args.timeout:
         print(c(GREEN, f"  [+]  Timeout    : {args.timeout}s"))
-    if args.save:
-        print(c(GREEN,  "  [+]  PCAP save  : enabled"))
     print(c(YELLOW, "\n  Press  Ctrl+C  to stop capture at any time.\n"))
 
     # ── Sniff ─────────────────────────────────────────────────────────────────
-    save_path = None
+    password = None
+    if args.encrypt:
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            sys.exit("  [x]  Run:  pip install cryptography")
+        password = getpass.getpass("  Set a password: ")
+        if not password or password != getpass.getpass("  Type it again : "):
+            sys.exit("  [x]  Passwords are empty or do not match.")
+
     stats.show_payload = not args.no_payload
-    if args.save:
-        save_path = f"capture_{datetime.datetime.now():%Y%m%d_%H%M%S}.pcap"
-        stats.pcap_writer = PcapWriter(save_path, sync=True)
+    folder = report.new_session()
+    save_path = str(folder / "capture.pcap")
+    stats.pcap_writer = PcapWriter(save_path, sync=True)
+    print(c(GREEN, f"  [+]  Saving to  : {folder}"))
     stats.start_time = datetime.datetime.now()
 
     try:
@@ -524,13 +556,21 @@ def main():
     except Exception as e:
         print(c(RED, f"\n  [x]  Unexpected error: {e}"))
     finally:
-        if stats.pcap_writer:
-            stats.pcap_writer.close()
-            if not stats.total:
-                if os.path.exists(save_path):
-                    os.remove(save_path)
-                save_path = None            # nothing was captured
-        print_summary(save_path)
+        stats.pcap_writer.close()
+        if not stats.total:                 # nothing captured: leave no empty folder
+            Path(save_path).unlink(missing_ok=True)
+            folder.rmdir()
+            print_summary()
+        else:
+            page = report.write_report(folder, stats.rows, stats.total)
+            if password:
+                save_path = str(report.encrypt_session(folder, password))
+            report.give_to_user(folder)
+            print_summary(save_path)
+            if password:
+                print(f'  To view: python network_sniffer.py --decrypt "{save_path}"')
+            else:
+                report.open_file(page)
 
 
 if __name__ == "__main__":
