@@ -1,5 +1,5 @@
 """Desktop capture folder, HTML packet report and password encryption."""
-import base64, datetime, io, json, os, platform, webbrowser, zipfile
+import base64, datetime, io, json, os, platform, shutil, subprocess, webbrowser, zipfile
 from pathlib import Path
 
 MAGIC = b"SNIF1"
@@ -114,6 +114,32 @@ def open_file(path: Path):
         webbrowser.open(path.resolve().as_uri())
 
 
+def find_tshark():
+    """tshark comes with Wireshark and does the actual TLS decryption."""
+    found = shutil.which("tshark")
+    if found:
+        return found
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        exe = Path(base or ".") / "Wireshark" / "tshark.exe"
+        if base and exe.exists():
+            return str(exe)
+    return None
+
+
+def decrypt_https(pcap: Path, keylog: Path) -> Path:
+    """Write the readable HTTP data of TLS/QUIC sessions whose keys are in keylog."""
+    result = subprocess.run(
+        [find_tshark(), "-r", str(pcap), "-o", f"tls.keylog_file:{keylog.resolve()}",
+         "-Y", "http || http2 || http3", "-O", "http,http2,http3,data-text-lines,json,urlencoded-form"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip())
+    out = pcap.parent / "decrypted.txt"
+    out.write_text(result.stdout or "Nothing decrypted. Close the browser completely, start it "
+                   "with SSLKEYLOGFILE set, then capture again.\n", encoding="utf-8")
+    return out
+
+
 def _fernet(password: str, salt: bytes):
     from cryptography.fernet import Fernet
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -122,7 +148,7 @@ def _fernet(password: str, salt: bytes):
 
 
 def encrypt_session(folder: Path, password: str) -> Path:
-    files = [p for p in folder.iterdir() if p.name in ("capture.pcap", "report.html")]
+    files = [p for p in folder.iterdir() if p.name in ("capture.pcap", "report.html", "decrypted.txt")]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
@@ -145,7 +171,7 @@ def decrypt_session(path: Path, password: str) -> Path:
     except InvalidToken:
         raise ValueError("Wrong password or damaged file.") from None
     with zipfile.ZipFile(io.BytesIO(plain)) as z:
-        for name in ("capture.pcap", "report.html"):
+        for name in ("capture.pcap", "report.html", "decrypted.txt"):
             if name in z.namelist():
                 z.extract(name, path.parent)
     return path.parent / "report.html"

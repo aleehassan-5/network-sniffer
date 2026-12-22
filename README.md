@@ -43,5 +43,17 @@ python network_sniffer.py --decrypt path/to/capture.enc
 ![Capture](screenshots/1.PNG)
 ![Capture](screenshots/2.PNG)
 
+## 🔓 Reading your own HTTPS traffic
+
+Needs [Wireshark](https://wireshark.org). Close the browser completely, then in PowerShell:
+
+```powershell
+$env:SSLKEYLOGFILE="$env:USERPROFILE\sslkeys.log"
+Start-Process chrome
+python network_sniffer.py --keylog $env:SSLKEYLOGFILE
+```
+
+Browse, then press Ctrl+C. Readable data is saved to `decrypted.txt`. It can contain passwords and cookies: do not share it or the key log, and delete the key log afterwards.
+
 ## ⚠️ Legal
 Only capture traffic on networks you own or have permission to monitor. PCAP files may contain private data.

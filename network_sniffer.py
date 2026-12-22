@@ -425,6 +425,10 @@ def parse_args():
         help="Decrypt a capture.enc file and open its report",
     )
     parser.add_argument(
+        "--keylog", metavar="FILE",
+        help="Decrypt your own browser's HTTPS using its SSLKEYLOGFILE (needs Wireshark)",
+    )
+    parser.add_argument(
         "--timeout", type=int, default=None,
         help="Stop sniffing after N seconds",
     )
@@ -511,6 +515,12 @@ def main():
     print(c(YELLOW, "\n  Press  Ctrl+C  to stop capture at any time.\n"))
 
     # ── Sniff ─────────────────────────────────────────────────────────────────
+    if args.keylog:
+        if args.no_payload:
+            sys.exit("  [x]  --keylog cannot be used with --no-payload.")
+        if not report.find_tshark():
+            sys.exit("  [x]  Install Wireshark (includes tshark): https://wireshark.org")
+
     password = None
     if args.encrypt:
         try:
@@ -563,6 +573,13 @@ def main():
             print_summary()
         else:
             page = report.write_report(folder, stats.rows, stats.total)
+            decrypted = None
+            if args.keylog:
+                try:
+                    decrypted = report.decrypt_https(Path(save_path), Path(args.keylog))
+                    print(c(GREEN, f"  [+]  HTTPS data : {decrypted}"))
+                except (OSError, RuntimeError) as e:
+                    print(c(RED, f"  [x]  Decryption failed: {e}"))
             if password:
                 save_path = str(report.encrypt_session(folder, password))
             report.give_to_user(folder)
@@ -571,6 +588,8 @@ def main():
                 print(f'  To view: python network_sniffer.py --decrypt "{save_path}"')
             else:
                 report.open_file(page)
+                if decrypted:
+                    report.open_file(decrypted)
 
 
 if __name__ == "__main__":
