@@ -43,6 +43,10 @@ python network_sniffer.py --decrypt path/to/capture.enc
 ![Capture](screenshots/1.PNG)
 ![Capture](screenshots/2.PNG)
 
+## 🖥️ Window mode
+
+Open the folder in VS Code, open `gui.py` and press **Run**. Press Start, then Stop, then search. Captures are saved to `Desktop/CaptureData`.
+
 ## 🔓 Reading your own HTTPS traffic
 
 Needs [Wireshark](https://wireshark.org). Close the browser completely, then in PowerShell:
