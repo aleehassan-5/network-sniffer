@@ -7,7 +7,8 @@ from scapy.all import AsyncSniffer, PcapWriter, conf, rdpcap
 
 import report
 
-COLS = (("n", "#", 60), ("time", "Time", 100), ("src", "Source", 170), ("dst", "Destination", 170),
+COLS = (("n", "#", 60), ("time", "Time", 100), ("src", "Source", 170), ("sport", "Src Port", 70),
+        ("dst", "Destination", 170), ("dport", "Dst Port", 70),
         ("proto", "Protocol", 75), ("len", "Length", 65), ("info", "Info", 420))
 
 
@@ -107,7 +108,9 @@ class App:
         if not words:
             return True
         text = " ".join(str(v) for v in row.values()).lower()
-        return all(w in text for w in words)
+        ports = (str(row["sport"]), str(row["dport"]))
+        # "port:443" matches that exact port; other words match any text
+        return all(w[5:] in ports if w.startswith("port:") else w in text for w in words)
 
     def insert(self, index):
         row = self.rows[index]

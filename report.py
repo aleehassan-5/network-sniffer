@@ -42,6 +42,7 @@ def packet_row(pkt, number, show_payload=True) -> dict:
     proto = next((p for p in ("DNS", "ARP", "TCP", "UDP", "ICMP") if p in names), names[-1])
     if any(n.startswith("ICMPv6") for n in names):
         proto = "ICMPv6"
+    l4 = pkt.getlayer("TCP") or pkt.getlayer("UDP")
     details = []
     for i in range(len(layers)):
         layer = pkt.getlayer(i)
@@ -64,6 +65,7 @@ def packet_row(pkt, number, show_payload=True) -> dict:
         "time": datetime.datetime.fromtimestamp(float(pkt.time)).strftime("%H:%M:%S.%f")[:-3],
         "src": ip.src if ip else arp.psrc if arp else getattr(pkt, "src", ""),
         "dst": ip.dst if ip else arp.pdst if arp else getattr(pkt, "dst", ""),
+        "sport": l4.sport if l4 else "", "dport": l4.dport if l4 else "",
         "proto": proto, "len": len(data), "info": pkt.summary()[:200] if show_payload else proto,
         "details": "\n\n".join(details), "hex": hexdump,
     }
