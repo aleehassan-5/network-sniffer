@@ -3,21 +3,40 @@
 A Python-based network packet sniffer built using Scapy for capturing and analyzing live network traffic.
 
 ## 👨‍💻 Author
-Muhammad Alee  
-
----
+Muhammad Alee
 
 ## 🚀 Features
-- Live packet capture (TCP, UDP, ICMP, ARP)
-- DNS query & response analysis
-- Protocol detection
-- IP tracking statistics
-- PCAP file saving support
+- Live packet capture (TCP, UDP, ICMP, ARP) over IPv4 and IPv6
+- DNS analysis (A, AAAA and CNAME answers)
+- Top source IP statistics
+- PCAP saving, written to disk as packets arrive
+- Option to hide payloads
 - Colored terminal output
-
----
 
 ## ⚙️ Installation
 
 ```bash
-pip install scapy colorama
+pip install -r requirements.txt
+```
+
+On Windows, also install [Npcap](https://npcap.com).
+
+## ▶️ Usage
+
+Run as Administrator (Windows) or with `sudo` (Linux/macOS).
+
+```bash
+python network_sniffer.py --list-interfaces
+python network_sniffer.py -i Wi-Fi -c 50
+python network_sniffer.py -f "udp port 53"
+python network_sniffer.py --save --timeout 30
+python network_sniffer.py --no-payload
+```
+
+## 📸 Screenshots
+
+![Capture](screenshots/1.PNG)
+![Capture](screenshots/2.PNG)
+
+## ⚠️ Legal
+Only capture traffic on networks you own or have permission to monitor. PCAP files may contain private data.

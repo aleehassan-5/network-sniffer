@@ -38,7 +38,7 @@ from collections import defaultdict
 try:
     from scapy.all import (
         sniff, IP, TCP, UDP, ICMP, ARP, DNS, DNSQR, DNSRR,
-        Raw, Ether, wrpcap, IPv6, conf
+        Raw, PcapWriter, IPv6, conf
     )
     SCAPY_AVAILABLE = True
 except ImportError:
@@ -50,6 +50,10 @@ try:
     COLORS = True
 except ImportError:
     COLORS = False
+
+# Avoid UnicodeEncodeError when output is redirected on Windows
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="replace")
 
 # ── Platform detection ────────────────────────────────────────────────────────
 IS_WINDOWS = platform.system().lower() == "windows"
@@ -100,7 +104,8 @@ class SnifferStats:
         self.other_count   = 0
         self.ip_counter    = defaultdict(int)   # src_ip → packet count
         self.start_time    = datetime.datetime.now()
-        self.captured_pkts = []                 # stored for optional PCAP save
+        self.pcap_writer   = None               # set when --save is used
+        self.show_payload  = True
 
 stats = SnifferStats()
 
@@ -115,7 +120,7 @@ def print_banner():
  |_| \_|\___|\__| \_/\_/ \___/|_|  |_|\_\ |____/|_| |_|_|_| |_|  \___|_|
     """
     print(c(CYAN + BOLD, banner))
-    print(c(GREEN,  "  ★  CodeAlpha Cybersecurity Internship  |  Task 1: Basic Network Sniffer  ★"))
+    print(c(GREEN,  "  *  CodeAlpha Cybersecurity Internship  |  Task 1: Basic Network Sniffer  *"))
     print(c(YELLOW, "  " + "─" * 70))
     print(c(WHITE,  f"  Platform : {platform.system()} {platform.release()}  |  Python {platform.python_version()}"))
     print(c(YELLOW, "  " + "─" * 70))
@@ -164,8 +169,14 @@ def analyze_dns(pkt):
             try:
                 qname = dns[DNSQR].qname.decode(errors="replace").rstrip(".")
                 lines.append(f"     ├─ DNS Answer : {c(GREEN, qname)}")
-                if dns[DNSRR].type == 1:            # A record
-                    lines.append(f"     ├─ Resolved   : {c(GREEN, dns[DNSRR].rdata)}")
+                for i in range(dns.ancount):
+                    rr = dns.an[i]
+                    if rr.type in (1, 5, 28):       # A, CNAME, AAAA
+                        value = rr.rdata
+                        if isinstance(value, bytes):
+                            value = value.decode(errors="replace").rstrip(".")
+                        label = {1: "A", 5: "CNAME", 28: "AAAA"}[rr.type]
+                        lines.append(f"     ├─ {label:<11}: {c(GREEN, value)}")
             except Exception:
                 pass
     return lines
@@ -173,7 +184,7 @@ def analyze_dns(pkt):
 
 def analyze_payload(pkt):
     """Show a snippet of raw payload if present."""
-    if pkt.haslayer(Raw):
+    if stats.show_payload and pkt.haslayer(Raw):
         raw     = bytes(pkt[Raw].load)
         snippet = raw[:64]
         try:
@@ -189,7 +200,8 @@ def analyze_payload(pkt):
 # ── Main packet callback ──────────────────────────────────────────────────────
 def packet_callback(pkt):
     stats.total += 1
-    stats.captured_pkts.append(pkt)
+    if stats.pcap_writer:
+        stats.pcap_writer.write(pkt)        # write straight to disk
 
     ts  = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
     sep = c(BLUE, "─" * 70)
@@ -211,14 +223,20 @@ def packet_callback(pkt):
         return
 
     # ── Non-IP ───────────────────────────────────────────────────────────────
-    if not pkt.haslayer(IP):
+    if pkt.haslayer(IP):
+        ip  = pkt[IP]
+        ttl = ip.ttl
+        proto = ip.proto
+    elif pkt.haslayer(IPv6):
+        ip  = pkt[IPv6]
+        ttl = ip.hlim
+        proto = ip.nh
+    else:
         stats.other_count += 1
         return
 
-    ip  = pkt[IP]
     src = ip.src
     dst = ip.dst
-    ttl = ip.ttl
     stats.ip_counter[src] += 1
 
     # ── ICMP ─────────────────────────────────────────────────────────────────
@@ -240,6 +258,19 @@ def packet_callback(pkt):
         )
         return
 
+    # ── ICMPv6 ───────────────────────────────────────────────────────────────
+    if pkt.haslayer(IPv6) and not pkt.haslayer(IP) and proto == 58:
+        stats.icmp_count += 1
+        print(
+            f"\n{sep}\n"
+            f"  [{c(YELLOW, ts)}]  {c(MAGENTA+BOLD, 'ICMPv6')}  #{stats.total}\n"
+            f"     ├─ Src IP     : {c(GREEN, src)}\n"
+            f"     ├─ Dst IP     : {c(RED,   dst)}\n"
+            f"     ├─ Hop Limit  : {ttl}\n"
+            f"     └─ Message    : {c(YELLOW, ip.payload.name)}\n"
+        )
+        return
+
     # ── TCP ──────────────────────────────────────────────────────────────────
     if pkt.haslayer(TCP):
         stats.tcp_count += 1
@@ -249,6 +280,8 @@ def packet_callback(pkt):
         flags = get_tcp_flags(tcp)
 
         dns_lines    = analyze_dns(pkt) if (sport == 53 or dport == 53) else []
+        if dns_lines:
+            stats.dns_count += 1
         payload_line = analyze_payload(pkt)
 
         print(
@@ -277,6 +310,8 @@ def packet_callback(pkt):
         dport = udp.dport
 
         dns_lines    = analyze_dns(pkt) if (sport == 53 or dport == 53) else []
+        if dns_lines:
+            stats.dns_count += 1
         payload_line = analyze_payload(pkt)
         dns_flag     = c(CYAN, " [DNS]") if dns_lines else ""
 
@@ -301,7 +336,7 @@ def packet_callback(pkt):
     proto_name = {
         1: "ICMP", 6: "TCP",  17: "UDP",  41: "IPv6",
        47: "GRE",  50: "ESP", 51: "AH",   89: "OSPF",
-    }.get(ip.proto, str(ip.proto))
+    }.get(proto, str(proto))
     print(
         f"\n{sep}\n"
         f"  [{c(YELLOW, ts)}]  {c(WHITE+BOLD, proto_name)}  #{stats.total}\n"
@@ -316,31 +351,33 @@ def print_summary(save_path=None):
     duration = (datetime.datetime.now() - stats.start_time).total_seconds()
     rate     = stats.total / duration if duration > 0 else 0
 
-    print(c(YELLOW, "\n\n  ╔══════════════════  CAPTURE SUMMARY  ══════════════════╗"))
-    print(c(YELLOW,   "  ║                                                        ║"))
-    print(c(YELLOW, f"  ║  Total Packets   : {c(WHITE+BOLD, str(stats.total).ljust(35))}║"))
-    print(c(YELLOW, f"  ║  Duration        : {c(WHITE, f'{duration:.1f}s'.ljust(35))}║"))
-    print(c(YELLOW, f"  ║  Capture Rate    : {c(WHITE, f'{rate:.1f} pkt/s'.ljust(35))}║"))
-    print(c(YELLOW,   "  ║  ─────────────────────────────────────────────────────║"))
-    print(c(YELLOW, f"  ║  TCP  Packets    : {c(GREEN,   str(stats.tcp_count).ljust(35))}║"))
-    print(c(YELLOW, f"  ║  UDP  Packets    : {c(BLUE,    str(stats.udp_count).ljust(35))}║"))
-    print(c(YELLOW, f"  ║  ICMP Packets    : {c(MAGENTA, str(stats.icmp_count).ljust(35))}║"))
-    print(c(YELLOW, f"  ║  ARP  Packets    : {c(CYAN,    str(stats.arp_count).ljust(35))}║"))
-    print(c(YELLOW, f"  ║  Other Packets   : {c(WHITE,   str(stats.other_count).ljust(35))}║"))
-    print(c(YELLOW,   "  ║  ─────────────────────────────────────────────────────║"))
+    line = c(YELLOW, "  " + "=" * 56)
+    print("\n\n" + line)
+    print(c(YELLOW + BOLD, "  CAPTURE SUMMARY"))
+    print(line)
+    rows = [
+        ("Total Packets", stats.total),
+        ("Duration", f"{duration:.1f}s"),
+        ("Capture Rate", f"{rate:.1f} pkt/s"),
+        ("TCP", stats.tcp_count),
+        ("UDP", stats.udp_count),
+        ("ICMP / ICMPv6", stats.icmp_count),
+        ("ARP", stats.arp_count),
+        ("DNS", stats.dns_count),
+        ("Other", stats.other_count),
+    ]
+    for label, value in rows:
+        print(f"  {label:<16}: {value}")
 
     if stats.ip_counter:
+        print("\n  Top Source IPs:")
         top5 = sorted(stats.ip_counter.items(), key=lambda x: x[1], reverse=True)[:5]
-        print(c(YELLOW, "  ║  Top Source IPs:                                       ║"))
         for ip_addr, cnt in top5:
-            entry = f"    {ip_addr} → {cnt} pkts"
-            print(c(YELLOW, f"  ║  {c(GREEN, entry.ljust(53))}║"))
+            print(f"    {c(GREEN, ip_addr)} -> {cnt} pkts")
 
     if save_path:
-        print(c(YELLOW, f"  ║  Saved to PCAP  : {c(CYAN, save_path.ljust(35))}║"))
-
-    print(c(YELLOW, "  ║                                                        ║"))
-    print(c(YELLOW, "  ╚════════════════════════════════════════════════════════╝\n"))
+        print(f"\n  Saved to PCAP   : {c(CYAN, save_path)}")
+    print(line + "\n")
 
 
 # ── Argument parser ───────────────────────────────────────────────────────────
@@ -369,6 +406,10 @@ def parse_args():
         help="Save captured packets to a timestamped .pcap file",
     )
     parser.add_argument(
+        "--no-payload", action="store_true",
+        help="Hide payload contents in the terminal output",
+    )
+    parser.add_argument(
         "--timeout", type=int, default=None,
         help="Stop sniffing after N seconds",
     )
@@ -390,7 +431,7 @@ def list_interfaces():
             print(c(GREEN, f"    [{i}]  {iface}"))
         print()
     except Exception as e:
-        print(c(RED, f"  ✗  Could not list interfaces: {e}"))
+        print(c(RED, f"  [x]  Could not list interfaces: {e}"))
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
@@ -399,7 +440,7 @@ def main():
 
     # ── Dependency check ──────────────────────────────────────────────────────
     if not SCAPY_AVAILABLE:
-        print(c(RED,    "  ✗  scapy is not installed."))
+        print(c(RED,    "  [x]  scapy is not installed."))
         print(c(YELLOW, "     Run:  pip install scapy colorama"))
         if IS_WINDOWS:
             print(c(YELLOW, "     Also install Npcap from: https://npcap.com"))
@@ -414,7 +455,7 @@ def main():
 
     # ── Privilege check (cross-platform) ─────────────────────────────────────
     if not is_admin():
-        print(c(RED, "  ✗  This script requires elevated privileges."))
+        print(c(RED, "  [x]  This script requires elevated privileges."))
         if IS_WINDOWS:
             print(c(YELLOW, "     Right-click CMD / PowerShell → 'Run as Administrator'"))
         else:
@@ -427,7 +468,7 @@ def main():
             from scapy.arch.windows import get_windows_if_list
         except Exception:
             print(c(YELLOW,
-                "  ⚠  Could not load Windows interface list.\n"
+                "  [!]  Could not load Windows interface list.\n"
                 "     Make sure Npcap is installed: https://npcap.com\n"
             ))
 
@@ -435,57 +476,60 @@ def main():
     iface = args.interface or conf.iface
 
     # ── Startup info ──────────────────────────────────────────────────────────
-    print(c(GREEN, f"  ✔  Interface  : {iface}"))
+    print(c(GREEN, f"  [+]  Interface  : {iface}"))
     if args.filter:
-        print(c(GREEN, f"  ✔  Filter     : '{args.filter}'"))
+        print(c(GREEN, f"  [+]  Filter     : '{args.filter}'"))
     else:
-        print(c(GREEN,  "  ✔  Filter     : (none — capturing all traffic)"))
-    print(c(GREEN, f"  ✔  Count      : {args.count if args.count else 'unlimited'}"))
+        print(c(GREEN,  "  [+]  Filter     : (none — capturing all traffic)"))
+    print(c(GREEN, f"  [+]  Count      : {args.count if args.count else 'unlimited'}"))
     if args.timeout:
-        print(c(GREEN, f"  ✔  Timeout    : {args.timeout}s"))
+        print(c(GREEN, f"  [+]  Timeout    : {args.timeout}s"))
     if args.save:
-        print(c(GREEN,  "  ✔  PCAP save  : enabled"))
+        print(c(GREEN,  "  [+]  PCAP save  : enabled"))
     print(c(YELLOW, "\n  Press  Ctrl+C  to stop capture at any time.\n"))
 
     # ── Sniff ─────────────────────────────────────────────────────────────────
     save_path = None
+    stats.show_payload = not args.no_payload
+    if args.save:
+        save_path = f"capture_{datetime.datetime.now():%Y%m%d_%H%M%S}.pcap"
+        stats.pcap_writer = PcapWriter(save_path, sync=True)
+    stats.start_time = datetime.datetime.now()
+
     try:
         sniff(
             iface=iface,
-            filter=args.filter,
+            filter=args.filter or None,
             count=args.count,
             timeout=args.timeout,
             prn=packet_callback,
             store=False,
         )
     except KeyboardInterrupt:
-        print(c(YELLOW, "\n\n  ⚠  Capture interrupted by user."))
+        print(c(YELLOW, "\n\n  [!]  Capture interrupted by user."))
     except PermissionError:
-        print(c(RED, "\n  ✗  Permission denied."))
+        print(c(RED, "\n  [x]  Permission denied."))
         if IS_WINDOWS:
             print(c(YELLOW, "     Run CMD / PowerShell as Administrator."))
         else:
             print(c(YELLOW, "     Run with sudo."))
     except OSError as e:
         # Common on Windows when Npcap is missing or interface name is wrong
-        print(c(RED, f"\n  ✗  OS Error: {e}"))
+        print(c(RED, f"\n  [x]  OS Error: {e}"))
         print(c(YELLOW,
             "     On Windows:\n"
             "       • Install Npcap from https://npcap.com\n"
             "       • Use  --list-interfaces  to find the correct interface name"
         ))
     except Exception as e:
-        print(c(RED, f"\n  ✗  Unexpected error: {e}"))
+        print(c(RED, f"\n  [x]  Unexpected error: {e}"))
     finally:
-        # ── Optional PCAP save ────────────────────────────────────────────────
-        if args.save and stats.captured_pkts:
-            ts_str    = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            save_path = f"capture_{ts_str}.pcap"
-            try:
-                wrpcap(save_path, stats.captured_pkts)
-                print(c(GREEN, f"  ✔  Packets saved to: {save_path}"))
-            except Exception as e:
-                print(c(RED, f"  ✗  Could not save PCAP: {e}"))
+        if stats.pcap_writer:
+            stats.pcap_writer.close()
+            if not stats.total:
+                if os.path.exists(save_path):
+                    os.remove(save_path)
+                save_path = None            # nothing was captured
         print_summary(save_path)
 
 
