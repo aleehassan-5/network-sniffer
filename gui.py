@@ -11,6 +11,8 @@ COLS = (("n", "#", 60), ("time", "Time", 100), ("src", "Source", 170), ("sport",
         ("dst", "Destination", 170), ("dport", "Dst Port", 70),
         ("proto", "Protocol", 75), ("len", "Length", 65), ("info", "Info", 420))
 
+PROTOCOLS = {"http", "https", "tls", "tcp", "udp", "dns", "arp", "icmp", "icmpv6"}
+
 
 class App:
     def __init__(self, root):
@@ -35,6 +37,8 @@ class App:
         self.search = tk.StringVar()
         self.search.trace_add("write", lambda *_: self.refresh())
         ttk.Entry(bar, textvariable=self.search).pack(side="left", fill="x", expand=True)
+        self.results = tk.StringVar()
+        ttk.Label(bar, textvariable=self.results, width=16).pack(side="left", padx=6)
 
         panes = ttk.PanedWindow(root, orient="vertical")
         panes.pack(fill="both", expand=True)
@@ -107,10 +111,16 @@ class App:
         words = self.search.get().lower().split()
         if not words:
             return True
-        text = " ".join(str(v) for v in row.values()).lower()
+        text = " ".join(str(v) for k, v in row.items() if k != "protocols").lower()
         ports = (str(row["sport"]), str(row["dport"]))
         # "port:443" matches that exact port; other words match any text
-        return all(w[5:] in ports if w.startswith("port:") else w in text for w in words)
+        def match(w):
+            if w.startswith("port:"):
+                return w[5:] in ports
+            if w in PROTOCOLS:              # like Wireshark: protocol, not any text
+                return w in row["protocols"]
+            return w in text
+        return all(match(w) for w in words)
 
     def insert(self, index):
         row = self.rows[index]
@@ -136,8 +146,13 @@ class App:
             self.rows.append(report.packet_row(pkt, self.count))
             self.insert(len(self.rows) - 1)
 
+    def show_count(self):
+        shown = len(self.table.get_children())
+        self.results.set(f"{shown} results" if self.search.get().strip() else "")
+
     def poll(self):
         self.drain()
+        self.show_count()
         if self.sniffer:
             self.status.set(f"Capturing... {self.count} packets")
             thread = getattr(self.sniffer, "thread", None)
@@ -149,6 +164,8 @@ class App:
         self.table.delete(*self.table.get_children())
         for i in range(len(self.rows)):
             self.insert(i)
+        self.details.delete("1.0", "end")
+        self.show_count()
 
     def show_details(self, _):
         selected = self.table.selection()

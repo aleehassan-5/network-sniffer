@@ -44,6 +44,20 @@ def packet_row(pkt, number, show_payload=True) -> dict:
         proto = "ICMPv6"
     l4 = pkt.getlayer("TCP") or pkt.getlayer("UDP")
     details = []
+    info = pkt.summary()[:200]
+    protocols = {proto.lower()} | {n.lower() for n in names if n in ("TCP", "UDP", "DNS", "ARP", "ICMP")}
+    if proto == "ICMPv6":
+        protocols.add("icmp")
+    payload = bytes(l4.payload) if l4 else b""
+    methods = (b"GET ", b"POST ", b"PUT ", b"DELETE ", b"HEAD ", b"OPTIONS ", b"PATCH ", b"HTTP/1.")
+    if "tcp" in protocols and payload.startswith(methods):
+        proto = "HTTP"
+        protocols.add("http")
+        info = payload.split(b"\r\n", 1)[0].decode(errors="replace")[:200]
+        if show_payload:
+            details.append("[HTTP]\n" + payload[:4000].decode(errors="replace"))
+    elif "tcp" in protocols and 443 in (l4.sport, l4.dport):
+        protocols |= {"https", "tls"}
     for i in range(len(layers)):
         layer = pkt.getlayer(i)
         if layer.name in ("Raw", "Padding"):
@@ -66,7 +80,7 @@ def packet_row(pkt, number, show_payload=True) -> dict:
         "src": ip.src if ip else arp.psrc if arp else getattr(pkt, "src", ""),
         "dst": ip.dst if ip else arp.pdst if arp else getattr(pkt, "dst", ""),
         "sport": l4.sport if l4 else "", "dport": l4.dport if l4 else "",
-        "proto": proto, "len": len(data), "info": pkt.summary()[:200] if show_payload else proto,
+        "proto": proto, "len": len(data), "info": info if show_payload else proto, "protocols": sorted(protocols),
         "details": "\n\n".join(details), "hex": hexdump,
     }
 
