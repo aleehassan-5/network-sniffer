@@ -52,9 +52,16 @@ class App:
         scroll.pack(side="right", fill="y")
         self.table.pack(fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", self.show_details)
-        self.details = tk.Text(panes, height=14, font=("Consolas", 10), wrap="none")
+        bottom = ttk.PanedWindow(panes, orient="horizontal")
+        self.tree = ttk.Treeview(bottom, show="tree")
+        self.tree.column("#0", width=520)
+        self.details = tk.Text(bottom, height=14, width=75, font=("Consolas", 10), wrap="none")
+        bottom.add(self.tree, weight=1)
+        bottom.add(self.details, weight=1)
         panes.add(top, weight=3)
-        panes.add(self.details, weight=2)
+        panes.add(bottom, weight=2)
+        self.menu = tk.Menu(root, tearoff=False)
+        self.table.bind("<Button-3>", self.popup)
 
         self.status = tk.StringVar(value="Press Start to capture")
         ttk.Label(root, textvariable=self.status, padding=4).pack(fill="x")
@@ -64,7 +71,11 @@ class App:
     def clear(self):
         self.rows, self.count, self.queue = [], 0, queue.Queue()
         self.table.delete(*self.table.get_children())
+        self.clear_details()
+
+    def clear_details(self):
         self.details.delete("1.0", "end")
+        self.tree.delete(*self.tree.get_children())
 
     def start(self):
         self.clear()
@@ -111,7 +122,7 @@ class App:
         words = self.search.get().lower().split()
         if not words:
             return True
-        text = " ".join(str(v) for k, v in row.items() if k != "protocols").lower()
+        text = " ".join(str(v) for k, v in row.items() if k not in ("protocols", "payload")).lower()
         ports = (str(row["sport"]), str(row["dport"]))
         # "port:443" matches that exact port; other words match any text
         def match(w):
@@ -164,15 +175,66 @@ class App:
         self.table.delete(*self.table.get_children())
         for i in range(len(self.rows)):
             self.insert(i)
-        self.details.delete("1.0", "end")
+        self.clear_details()
         self.show_count()
 
     def show_details(self, _):
         selected = self.table.selection()
-        if selected:
-            row = self.rows[int(selected[0])]
-            self.details.delete("1.0", "end")
-            self.details.insert("1.0", f"{row['details']}\n\n{row['hex']}")
+        if not selected:
+            return
+        row = self.rows[int(selected[0])]
+        self.clear_details()
+        self.details.insert("1.0", row["hex"])
+        frame = f"Frame {row['n']}: {row['len']} bytes, {row['time']}"
+        self.tree.insert("", "end", text=frame)
+        layer = ""
+        for line in row["details"].splitlines():
+            if line.startswith("[") and line.endswith("]"):
+                layer = self.tree.insert("", "end", text=line[1:-1], open=line == "[HTTP]")
+            elif line.strip() and layer:
+                self.tree.insert(layer, "end", text=line.strip())
+
+    def popup(self, event):
+        item = self.table.identify_row(event.y)
+        if not item:
+            return
+        self.table.selection_set(item)
+        row = self.rows[int(item)]
+        self.menu.delete(0, "end")
+        choices = [("source", row["src"]), ("destination", row["dst"]),
+                   ("protocol", row["proto"].lower())]
+        if row["dport"] != "":
+            choices.append(("port", f"port:{row['dport']}"))
+        for label, value in choices:
+            self.menu.add_command(label=f"Filter by {label}: {value}",
+                                  command=lambda v=value: self.search.set(v))
+        self.menu.add_separator()
+        if row["sport"] != "":
+            self.menu.add_command(label="Follow stream", command=lambda: self.follow(row))
+        self.menu.add_command(label="Copy packet details", command=lambda: self.copy(row))
+        self.menu.add_command(label="Clear search", command=lambda: self.search.set(""))
+        self.menu.tk_popup(event.x_root, event.y_root)
+
+    def copy(self, row):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(f"{row['details']}\n\n{row['hex']}")
+
+    def stream_text(self, row):
+        """Payloads of both directions of this conversation, in capture order."""
+        def ends(r):
+            return {(r["src"], r["sport"]), (r["dst"], r["dport"])}
+        transport = {"tcp", "udp"} & set(row["protocols"])
+        parts = [f"--- {r['src']}:{r['sport']} -> {r['dst']}:{r['dport']} ---\n{r['payload']}"
+                 for r in self.rows
+                 if r["payload"] and ends(r) == ends(row) and transport <= set(r["protocols"])]
+        return "\n\n".join(parts) or "No data in this stream."
+
+    def follow(self, row):
+        window = tk.Toplevel(self.root)
+        window.title("Follow stream")
+        text = tk.Text(window, font=("Consolas", 10), wrap="char")
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", self.stream_text(row))
 
     def open_pcap(self):
         path = filedialog.askopenfilename(filetypes=[("Capture files", "*.pcap *.pcapng")])

@@ -45,7 +45,7 @@ python network_sniffer.py --decrypt path/to/capture.enc
 
 ## 🖥️ Window mode
 
-Open the folder in VS Code, open `gui.py` and press **Run**. Press Start, then Stop, then search (`port:443` shows one port). Captures are saved to `Desktop/CaptureData`.
+Open the folder in VS Code, open `gui.py` and press **Run**. Press Start, then Stop, then search (`port:443` shows one port). Click a packet for its layers and hex; right-click to filter or follow a stream. Captures are saved to `Desktop/CaptureData`.
 
 ## 🔓 Reading your own HTTPS traffic
 

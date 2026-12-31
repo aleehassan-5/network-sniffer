@@ -81,6 +81,7 @@ def packet_row(pkt, number, show_payload=True) -> dict:
         "dst": ip.dst if ip else arp.pdst if arp else getattr(pkt, "dst", ""),
         "sport": l4.sport if l4 else "", "dport": l4.dport if l4 else "",
         "proto": proto, "len": len(data), "info": info if show_payload else proto, "protocols": sorted(protocols),
+        "payload": payload[:4000].decode(errors="replace") if show_payload else "",
         "details": "\n\n".join(details), "hex": hexdump,
     }
 
